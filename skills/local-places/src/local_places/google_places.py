@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import Any
 
 import httpx
@@ -66,6 +67,35 @@ _RESOLVE_FIELD_MASK = (
     "places.types"
 )
 
+def _validate_place_id(place_id: str | None) -> None:
+    """
+    Validate Google Places API place_id format to prevent path traversal.
+
+    Google Place IDs are often base64-ish and can include characters like '+', '/', and '='.
+    This validation prevents path traversal attacks while allowing legitimate place_id formats.
+
+    Args:
+        place_id: The place ID string to validate.
+
+    Raises:
+        HTTPException: If place_id format is invalid.
+    """
+    if not isinstance(place_id, str) or not place_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid place_id: must be a non-empty string."
+        )
+
+    if len(place_id) < 10 or len(place_id) > 300:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid place_id length: {len(place_id)}. Expected 10-300 characters."
+        )
+    if re.search(r"[\s\\?#<>|\*%$&'\";`]", place_id):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid place_id format: contains illegal characters."
+        )
 
 class _GoogleResponse:
     def __init__(self, response: httpx.Response):
@@ -79,20 +109,18 @@ class _GoogleResponse:
     def text(self) -> str:
         return self._response.text
 
-
 def _api_headers(field_mask: str) -> dict[str, str]:
     api_key = os.getenv("GOOGLE_PLACES_API_KEY")
     if not api_key:
         raise HTTPException(
             status_code=500,
-            detail="GOOGLE_PLACES_API_KEY is not set.",
+            detail="GOOGLE_PLACES_API_KEY is not set."
         )
     return {
         "Content-Type": "application/json",
         "X-Goog-Api-Key": api_key,
         "X-Goog-FieldMask": field_mask,
     }
-
 
 def _request(
     method: str, url: str, payload: dict[str, Any] | None, field_mask: str
@@ -110,13 +138,11 @@ def _request(
 
     return _GoogleResponse(response)
 
-
 def _build_text_query(request: SearchRequest) -> str:
     keyword = request.filters.keyword if request.filters else None
     if keyword:
         return f"{request.query} {keyword}".strip()
     return request.query
-
 
 def _build_search_body(request: SearchRequest) -> dict[str, Any]:
     body: dict[str, Any] = {
@@ -153,7 +179,6 @@ def _build_search_body(request: SearchRequest) -> dict[str, Any]:
 
     return body
 
-
 def _parse_lat_lng(raw: dict[str, Any] | None) -> LatLng | None:
     if not raw:
         return None
@@ -163,30 +188,25 @@ def _parse_lat_lng(raw: dict[str, Any] | None) -> LatLng | None:
         return None
     return LatLng(lat=latitude, lng=longitude)
 
-
 def _parse_display_name(raw: dict[str, Any] | None) -> str | None:
     if not raw:
         return None
     return raw.get("text")
-
 
 def _parse_open_now(raw: dict[str, Any] | None) -> bool | None:
     if not raw:
         return None
     return raw.get("openNow")
 
-
 def _parse_hours(raw: dict[str, Any] | None) -> list[str] | None:
     if not raw:
         return None
     return raw.get("weekdayDescriptions")
 
-
 def _parse_price_level(raw: str | None) -> int | None:
     if not raw:
         return None
     return _ENUM_TO_PRICE_LEVEL.get(raw)
-
 
 def search_places(request: SearchRequest) -> SearchResponse:
     url = f"{GOOGLE_PLACES_BASE_URL}/places:searchText"
@@ -233,8 +253,10 @@ def search_places(request: SearchRequest) -> SearchResponse:
         next_page_token=payload.get("nextPageToken"),
     )
 
-
 def get_place_details(place_id: str) -> PlaceDetails:
+    # Validate place_id to prevent path traversal (addresses SonarCloud pythonsecurity:S7044)
+    _validate_place_id(place_id)
+
     url = f"{GOOGLE_PLACES_BASE_URL}/places/{place_id}"
     response = _request("GET", url, None, _DETAILS_FIELD_MASK)
 
@@ -271,7 +293,6 @@ def get_place_details(place_id: str) -> PlaceDetails:
         hours=_parse_hours(payload.get("regularOpeningHours")),
         open_now=_parse_open_now(payload.get("currentOpeningHours")),
     )
-
 
 def resolve_locations(request: LocationResolveRequest) -> LocationResolveResponse:
     url = f"{GOOGLE_PLACES_BASE_URL}/places:searchText"
